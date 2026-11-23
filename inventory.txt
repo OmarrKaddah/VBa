@@ -1,0 +1,16 @@
+Sub InventoryShapes()
+    Dim sld As Slide, shp As Shape, f As Integer, s As String
+    f = FreeFile
+    Open Environ("USERPROFILE") & "\Desktop\inventory.txt" For Output As #f
+    For Each sld In ActivePresentation.Slides
+        For Each shp In sld.Shapes
+            s = sld.SlideIndex & " | " & shp.Name & " | type=" & shp.Type
+            If shp.HasChart Then s = s & " | CHART linked=" & shp.Chart.ChartData.IsLinked
+            If shp.HasTable Then s = s & " | TABLE"
+            If shp.Type = msoPicture Then s = s & " | PICTURE"
+            If shp.Type = msoEmbeddedOLEObject Or shp.Type = msoLinkedOLEObject Then s = s & " | OLE " & shp.OLEFormat.ProgID
+            Print #f, s
+        Next
+    Next
+    Close #f
+End Sub
