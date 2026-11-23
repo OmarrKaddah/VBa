@@ -1,0 +1,86 @@
+Option Explicit
+
+' SET THIS to the new month's folder (it is searched recursively)
+Const NEW_FOLDER As String = "D:\Old Data\rania samy\2026\CIO\IT Dashboard\Monthly Statistics\Sep 2026"
+
+Function IsMonth(t As String) As Boolean
+    IsMonth = InStr(" jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december ", " " & t & " ") > 0
+End Function
+
+' Normalised key: lowercase letters only, digits/month names/extension dropped
+Function FileKey(ByVal fname As String) As String
+    Dim base As String, i As Long, ch As String, tok As String, outS As String, p As Long
+    p = InStrRev(fname, ".")
+    If p > 0 Then base = Left(fname, p - 1) Else base = fname
+    base = LCase(base)
+    For i = 1 To Len(base) + 1
+        If i <= Len(base) Then ch = Mid(base, i, 1) Else ch = " "
+        If ch >= "a" And ch <= "z" Then
+            tok = tok & ch
+        Else
+            If Len(tok) > 0 Then
+                If Not IsMonth(tok) Then outS = outS & tok & "_"
+                tok = ""
+            End If
+        End If
+    Next i
+    FileKey = outS
+End Function
+
+Sub WalkFolder(fld As Object, d As Object)
+    Dim f As Object, sf As Object, k As String
+    For Each f In fld.Files
+        If Left(f.Name, 2) <> "~$" Then
+            k = FileKey(f.Name)
+            If d.Exists(k) Then d(k) = "AMBIGUOUS" Else d.Add k, f.Path
+        End If
+    Next
+    For Each sf In fld.SubFolders
+        WalkFolder sf, d
+    Next
+End Sub
+
+Sub RunRepoint(applyChanges As Boolean)
+    Dim fso As Object, d As Object, sld As Slide, shp As Shape
+    Dim oldPath As String, baseName As String, k As String, newPath As String, s As String, f As Integer
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    Set d = CreateObject("Scripting.Dictionary")
+    WalkFolder fso.GetFolder(NEW_FOLDER), d
+    f = FreeFile
+    Open Environ("USERPROFILE") & "\Desktop\repoint_" & IIf(applyChanges, "applied", "preview") & ".txt" For Output As #f
+    For Each sld In ActivePresentation.Slides
+        For Each shp In sld.Shapes
+            If shp.HasChart Then
+                If shp.Chart.ChartData.IsLinked Then
+                    oldPath = shp.LinkFormat.SourceFullName
+                    baseName = Mid(oldPath, InStrRev(oldPath, "\") + 1)
+                    k = FileKey(baseName)
+                    If d.Exists(k) Then
+                        newPath = d(k)
+                    Else
+                        newPath = "NO MATCH"
+                    End If
+                    s = sld.SlideIndex & " | " & shp.Name & " | " & oldPath & " -> " & newPath
+                    If applyChanges And newPath <> "NO MATCH" And newPath <> "AMBIGUOUS" Then
+                        On Error Resume Next
+                        shp.LinkFormat.SourceFullName = newPath
+                        shp.LinkFormat.Update
+                        If Err.Number <> 0 Then s = s & " | ERROR " & Err.Description
+                        Err.Clear
+                        On Error GoTo 0
+                    End If
+                    Print #f, s
+                End If
+            End If
+        Next
+    Next
+    Close #f
+End Sub
+
+Sub PreviewRepoint()
+    RunRepoint False
+End Sub
+
+Sub ApplyRepoint()
+    RunRepoint True
+End Sub
