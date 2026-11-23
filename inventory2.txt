@@ -1,0 +1,26 @@
+Sub InventoryDetails()
+    Dim sld As Slide, shp As Shape, f As Integer, s As String
+    f = FreeFile
+    Open Environ("USERPROFILE") & "\Desktop\inventory2.txt" For Output As #f
+    For Each sld In ActivePresentation.Slides
+        For Each shp In sld.Shapes
+            s = ""
+            If shp.HasChart Then
+                s = sld.SlideIndex & " | " & shp.Name & " | CHART"
+                On Error Resume Next
+                If shp.Chart.HasTitle Then s = s & " | title=" & shp.Chart.ChartTitle.Text
+                s = s & " | series=" & shp.Chart.SeriesCollection.Count
+                s = s & " | formula=" & shp.Chart.SeriesCollection(1).Formula
+                If shp.Chart.ChartData.IsLinked Then s = s & " | SRC=" & shp.LinkFormat.SourceFullName
+                On Error GoTo 0
+            ElseIf shp.HasTable Then
+                s = sld.SlideIndex & " | " & shp.Name & " | TABLE " & shp.Table.Rows.Count & "x" & shp.Table.Columns.Count
+                On Error Resume Next
+                s = s & " | r1c1=" & Left(shp.Table.Cell(1, 1).Shape.TextFrame.TextRange.Text, 30)
+                On Error GoTo 0
+            End If
+            If s <> "" Then Print #f, s
+        Next
+    Next
+    Close #f
+End Sub
