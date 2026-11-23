@@ -1,0 +1,27 @@
+Sub UpdateAllLinks()
+    Dim sld As Slide, shp As Shape, f As Integer, n As Long, s As String
+    f = FreeFile
+    Open Environ("USERPROFILE") & "\Desktop\updatelinks_log.txt" For Output As #f
+    For Each sld In ActivePresentation.Slides
+        For Each shp In sld.Shapes
+            If shp.HasChart Then
+                If shp.Chart.ChartData.IsLinked Then
+                    On Error Resume Next
+                    shp.LinkFormat.Update
+                    If Err.Number <> 0 Then
+                        s = sld.SlideIndex & " | " & shp.Name & " | ERROR " & Err.Description
+                        Err.Clear
+                    Else
+                        s = sld.SlideIndex & " | " & shp.Name & " | updated"
+                        n = n + 1
+                    End If
+                    On Error GoTo 0
+                    Print #f, s
+                End If
+            End If
+        Next
+    Next
+    Print #f, "Updated " & n & " linked charts"
+    Close #f
+    MsgBox "Updated " & n & " linked charts. See updatelinks_log.txt on your Desktop."
+End Sub
