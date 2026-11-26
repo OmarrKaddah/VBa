@@ -28,7 +28,7 @@ Public Sub ConvertEmbeddedCharts()
     Dim dataDir As String, stem As String, outPath As String, dest As String
     Dim title As String, source As String, tmp As String, stepName As String, msg As String
     Dim problem As String, logPath As String, ok As Long, bad As Long, i As Long
-    Dim shared As Boolean, note As String
+    Dim isShared As Boolean, note As String
 
     If Application.Windows.Count = 0 Then MsgBox "Open the deck first.": Exit Sub
     Set pres = ActiveWindow.Presentation
@@ -77,16 +77,16 @@ Public Sub ConvertEmbeddedCharts()
         If title = "" Then title = "chart" & c(1)
         title = CleanName("S" & Format$(c(0), "00") & " - " & title)
         dest = ""
-        shared = False
+        isShared = False
         msg = TryLink(fso, xl, doc, books, created, c(0), c(1), dataDir, title, _
-                      tmp & "_" & i, dest, shared)
+                      tmp & "_" & i, dest, isShared)
         If msg = "" Then
-            If shared Then
+            If isShared Then
                 note = "Reads the same data as an earlier chart, so it uses that workbook"
             Else
                 note = "New workbook, named from: " & source
             End If
-            done.Add Array(c(0), c(1), c(2), dest, note, IIf(shared, "Shared", "Converted"))
+            done.Add Array(c(0), c(1), c(2), dest, note, IIf(isShared, "Shared", "Converted"))
         Else
             report.Add Array(c(0), c(1), c(2), "Skipped", "Not converted: " & msg, "")
             bad = bad + 1
@@ -177,10 +177,10 @@ End Sub
 Private Function TryLink(fso As Object, xl As Object, doc As Object, books As Object, _
         created As Collection, ByVal slideNo As Long, ByVal shapeId As Long, _
         ByVal dataDir As String, ByVal title As String, ByVal tmpStem As String, _
-        dest As String, shared As Boolean) As String
+        dest As String, isShared As Boolean) As String
     On Error GoTo Bad
     LinkOne fso, xl, doc, books, created, slideNo, shapeId, dataDir, title, _
-            tmpStem, dest, shared
+            tmpStem, dest, isShared
     Exit Function
 Bad:
     TryLink = "(" & Err.Number & ") " & Err.Description
@@ -465,7 +465,7 @@ End Function
 Private Sub LinkOne(fso As Object, xl As Object, doc As Object, books As Object, _
         created As Collection, ByVal slideNo As Long, ByVal shapeId As Long, _
         ByVal dataDir As String, ByVal title As String, ByVal tmpStem As String, _
-        dest As String, shared As Boolean)
+        dest As String, isShared As Boolean)
     Const MAIN As String = "/ppt/presentation.xml"
     Dim node As Object, ref As Object, ext As Object, rel As Object, embPart As Object
     Dim slidePart As String, chartPart As String, oldTarget As String
@@ -513,13 +513,13 @@ Private Sub LinkOne(fso As Object, xl As Object, doc As Object, books As Object,
             If LCase$(fso.GetExtensionName(k)) = suffix Then
                 If DataKey(books(k), refs) = mine Then
                     target = k
-                    shared = True
+                    isShared = True
                     Exit For
                 End If
             End If
         Next k
     End If
-    If Not shared Then
+    If Not isShared Then
         target = fso.BuildPath(dataDir, FreeName(fso, dataDir, title) & "." & suffix)
         fso.CopyFile tmpBook, target, False
         created.Add target
