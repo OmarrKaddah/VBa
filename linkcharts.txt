@@ -24,7 +24,7 @@ Public Sub ConvertEmbeddedCharts()
     Dim fso As Object, doc As Object, xl As Object, books As Object
     Dim items As New Collection, done As New Collection
     Dim report As New Collection, created As New Collection
-    Dim c As Variant, nLinked As Long, nOle As Long, n As Long, p As Long, f As Integer
+    Dim c As Variant, nLinked As Long, nOle As Long, n As Long, p As Long
     Dim dataDir As String, stem As String, outPath As String, dest As String
     Dim title As String, source As String, tmp As String, stepName As String, msg As String
     Dim problem As String, logPath As String, ok As Long, bad As Long, i As Long
@@ -82,13 +82,13 @@ Public Sub ConvertEmbeddedCharts()
                       tmp & "_" & i, dest, shared)
         If msg = "" Then
             If shared Then
-                note = "Converted (shares workbook)"
+                note = "Reads the same data as an earlier chart, so it uses that workbook"
             Else
-                note = "Converted (new workbook, name from " & source & ")"
+                note = "New workbook, named from: " & source
             End If
-            done.Add Array(c(0), c(1), c(2), dest, note)
+            done.Add Array(c(0), c(1), c(2), dest, note, IIf(shared, "Shared", "Converted"))
         Else
-            report.Add CsvRow(c(0), c(2), "SKIPPED: " & msg, "")
+            report.Add Array(c(0), c(1), c(2), "Skipped", "Not converted: " & msg, "")
             bad = bad + 1
         End If
         DoEvents
@@ -104,10 +104,11 @@ Public Sub ConvertEmbeddedCharts()
         stepName = "check"
         For Each c In done
             If IsShapeLinked(newPres, c(0), c(1)) Then
-                report.Add CsvRow(c(0), c(2), c(4), c(3))
+                report.Add Array(c(0), c(1), c(2), c(5), c(4), c(3))
                 ok = ok + 1
             Else
-                report.Add CsvRow(c(0), c(2), "CHECK: not showing as linked", c(3))
+                report.Add Array(c(0), c(1), c(2), "Check", _
+                    "Not showing as linked. Verify with Edit Data", c(3))
                 bad = bad + 1
             End If
         Next c
@@ -115,14 +116,11 @@ Public Sub ConvertEmbeddedCharts()
 
     On Error Resume Next
     fso.DeleteFile tmp & "_*.*"
-    logPath = fso.BuildPath(dataDir, "chart_map_" & Format$(Now, "yyyymmddhhnnss") & ".csv")
-    f = FreeFile
-    Open logPath For Output As #f
-    Print #f, "Slide,Shape,Status,Workbook"
-    For Each c In report
-        Print #f, c
-    Next c
-    Close #f
+    logPath = fso.BuildPath(dataDir, "chart_map_" & Format$(Now, "yyyymmddhhnnss") & ".xlsx")
+    If Not WriteMap(pres, fso, report, logPath, IIf(done.Count > 0, outPath, "not created"), _
+                    created.Count, nLinked, nOle) Then
+        logPath = "the chart map could not be written"
+    End If
     msg = "Charts converted: " & ok & vbCrLf & "Workbooks created: " & created.Count & _
           vbCrLf & "Skipped or to check: " & bad & vbCrLf & "Details: " & logPath
     If done.Count > 0 Then msg = msg & vbCrLf & "New deck: " & outPath
@@ -311,13 +309,157 @@ Private Function IsShapeLinked(pres As Presentation, ByVal slideNo As Long, _
     IsShapeLinked = found.Chart.ChartData.IsLinked
 End Function
 
-Private Function CsvRow(ByVal slideNo As Long, ByVal shapeName As String, _
-                     ByVal status As String, ByVal book As String) As String
-    CsvRow = slideNo & "," & Quoted(shapeName) & "," & Quoted(status) & "," & Quoted(book)
+' Formatted report: one row per chart, in slide order
+Private Function WriteMap(pres As Presentation, fso As Object, report As Collection, _
+        ByVal path As String, ByVal newDeck As String, ByVal nBooks As Long, _
+        ByVal nLinked As Long, ByVal nOle As Long) As Boolean
+    Dim xa As Object, wb As Object, ws As Object, shp As Shape
+    Dim r As Variant, heads As Variant, widths As Variant
+    Dim slideNo As Long, rowNo As Long, i As Long, colour As Long
+    Dim nNew As Long, nShared As Long, nSkip As Long, nCheck As Long
+    Dim title As String, source As String
+
+    On Error GoTo Bad
+    Set xa = CreateObject("Excel.Application")
+    xa.DisplayAlerts = False
+    Set wb = xa.Workbooks.Add
+    Set ws = wb.Worksheets(1)
+    ws.Name = "Chart Map"
+    ws.Range("B:J").NumberFormat = "@"
+
+    heads = Array("Slide", "Slide title", "Chart", "Chart type", "Series", "Result", _
+                  "What happened", "Excel file", "Also used by", "Shape name")
+    widths = Array(8, 28, 32, 20, 34, 13, 44, 40, 22, 20)
+    For i = 0 To 9
+        ws.Cells(5, i + 1).Value = heads(i)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next i
+
+    rowNo = 5
+    For slideNo = 1 To pres.Slides.Count
+        For Each r In report
+            If r(0) = slideNo Then
+                rowNo = rowNo + 1
+                Set shp = FindShape(pres.Slides(slideNo), r(1))
+                ws.Cells(rowNo, 1).Value = slideNo
+                ws.Cells(rowNo, 2).Value = SlideHeading(pres.Slides(slideNo))
+                If Not shp Is Nothing Then
+                    source = ""
+                    title = TitleFor(pres.Slides(slideNo), shp, source)
+                    If title = "" Then title = "(no title)"
+                    ws.Cells(rowNo, 3).Value = title
+                    ws.Cells(rowNo, 4).Value = TypeLabel(shp)
+                    ws.Cells(rowNo, 5).Value = SeriesList(shp)
+                End If
+                ws.Cells(rowNo, 6).Value = r(3)
+                ws.Cells(rowNo, 7).Value = r(4)
+                If r(5) <> "" Then
+                    ws.Hyperlinks.Add ws.Cells(rowNo, 8), r(5), "", r(5), fso.GetFileName(r(5))
+                    ws.Cells(rowNo, 9).Value = OtherUsers(report, r)
+                End If
+                ws.Cells(rowNo, 10).Value = r(2)
+                Select Case r(3)
+                    Case "Converted": nNew = nNew + 1: colour = RGB(198, 239, 206)
+                    Case "Shared": nShared = nShared + 1: colour = RGB(189, 215, 238)
+                    Case "Check": nCheck = nCheck + 1: colour = RGB(255, 235, 156)
+                    Case Else: nSkip = nSkip + 1: colour = RGB(255, 199, 206)
+                End Select
+                ws.Cells(rowNo, 6).Interior.Color = colour
+                ws.Cells(rowNo, 6).Font.Bold = True
+            End If
+        Next r
+    Next slideNo
+
+    ws.Range("A1").Value = "Chart Map: " & pres.Name
+    ws.Range("A1").Font.Size = 18
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A2").Value = "Generated " & Format$(Now, "dd mmm yyyy, hh:nn") & _
+                           "   |   New deck: " & newDeck
+    ws.Range("A3").Value = "Converted: " & nNew & "   |   Shared: " & nShared & _
+        "   |   Check: " & nCheck & "   |   Skipped: " & nSkip & _
+        "   |   Workbooks created: " & nBooks & "   |   Already linked: " & nLinked & _
+        "   |   OLE objects (manual): " & nOle
+    ws.Range("A3").Font.Bold = True
+
+    With ws.Range("A5:J5")
+        .Interior.Color = RGB(31, 56, 100)
+        .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True
+    End With
+    With ws.Range("A5:J" & rowNo)
+        .WrapText = True
+        .VerticalAlignment = -4160
+        .Borders.LineStyle = 1
+        .Borders.Color = RGB(210, 210, 210)
+        .AutoFilter
+    End With
+    ws.Range("A5:A" & rowNo).HorizontalAlignment = -4108
+
+    On Error Resume Next
+    xa.ActiveWindow.SplitColumn = 0
+    xa.ActiveWindow.SplitRow = 5
+    xa.ActiveWindow.FreezePanes = True
+    On Error GoTo Bad
+
+    wb.SaveAs path, 51
+    WriteMap = True
+Tidy:
+    On Error Resume Next
+    wb.Close False
+    xa.Quit
+    Exit Function
+Bad:
+    Resume Tidy
 End Function
 
-Private Function Quoted(ByVal text As String) As String
-    Quoted = """" & Replace(text, """", """""") & """"
+Private Function OtherUsers(report As Collection, current As Variant) As String
+    Dim r As Variant, list As String
+    For Each r In report
+        If r(5) = current(5) And Not (r(0) = current(0) And r(1) = current(1)) Then
+            If list <> "" Then list = list & vbLf
+            list = list & "Slide " & r(0) & ": " & r(2)
+        End If
+    Next r
+    OtherUsers = list
+End Function
+
+Private Function SlideHeading(sld As Slide) As String
+    On Error Resume Next
+    If sld.Shapes.HasTitle Then
+        SlideHeading = Trim$(Replace(Replace(sld.Shapes.Title.TextFrame.TextRange.Text, _
+                                             vbCr, " "), Chr$(11), " "))
+    End If
+End Function
+
+Private Function SeriesList(shp As Shape) As String
+    Dim i As Long, list As String
+    On Error Resume Next
+    For i = 1 To shp.Chart.SeriesCollection.Count
+        If list <> "" Then list = list & ", "
+        list = list & shp.Chart.SeriesCollection(i).Name
+    Next i
+    SeriesList = list
+End Function
+
+Private Function TypeLabel(shp As Shape) As String
+    Dim t As Long
+    On Error Resume Next
+    t = shp.Chart.ChartType
+    Select Case t
+        Case 51: TypeLabel = "Clustered column"
+        Case 52: TypeLabel = "Stacked column"
+        Case 53: TypeLabel = "100% stacked column"
+        Case 57: TypeLabel = "Clustered bar"
+        Case 58: TypeLabel = "Stacked bar"
+        Case 59: TypeLabel = "100% stacked bar"
+        Case 4, 65: TypeLabel = "Line"
+        Case 63, 66: TypeLabel = "Stacked line"
+        Case 5, 69, -4102: TypeLabel = "Pie"
+        Case -4120, 80: TypeLabel = "Doughnut"
+        Case 1, 76, 77: TypeLabel = "Area"
+        Case -4169: TypeLabel = "Scatter"
+        Case Else: TypeLabel = "Other / combo"
+    End Select
 End Function
 
 Private Sub LinkOne(fso As Object, xl As Object, doc As Object, books As Object, _
