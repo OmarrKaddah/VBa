@@ -1,8 +1,8 @@
 Option Explicit
 
-' Keep this in a SEPARATE .pptm. In the dashboard deck, click ONE chart,
-' press Alt+F8 and run ConvertSelectedChart.
-' The deck is saved, closed, converted and reopened on the same slide.
+' Click ONE chart, press Alt+F8, run ConvertSelectedChart.
+' No zipping: PowerPoint exports the deck as XML and saves the new .pptx itself.
+' Your open deck is never changed; the result is <deck>_linked1.pptx, _linked2...
 
 Private Const OLE_TYPE As String = _
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"
@@ -10,15 +10,13 @@ Private Const OLE_TYPE As String = _
 Private lastFolder As String
 
 Public Sub ConvertSelectedChart()
-    Dim pres As Presentation, sel As Selection, shp As Shape, found As Shape, s As Shape
-    Dim fso As Object, sh As Object, f As Object
-    Dim slideNo As Long, shapeId As Long, expected As Long
-    Dim src As String, stem As String, original As String, previous As String
-    Dim baseName As String, dest As String, problem As String, e As Variant
-    Dim work As String, root As String, zipIn As String, zipOut As String
-    Dim swapped As Boolean
+    Dim pres As Presentation, newPres As Presentation, sel As Selection
+    Dim shp As Shape, found As Shape
+    Dim fso As Object, doc As Object
+    Dim slideNo As Long, shapeId As Long, n As Long, p As Long
+    Dim baseName As String, stem As String, outPath As String, dest As String
+    Dim tmp As String, stepName As String, problem As String
 
-    ' ---- check the selection ----
     If Application.Windows.Count = 0 Then MsgBox "Open the deck first.": Exit Sub
     Set pres = ActiveWindow.Presentation
     Set sel = ActiveWindow.Selection
@@ -26,26 +24,18 @@ Public Sub ConvertSelectedChart()
         MsgBox "Click one chart first.": Exit Sub
     End If
     If sel.HasChildShapeRange Then
-        If sel.ChildShapeRange.Count <> 1 Then MsgBox "Select only one chart.": Exit Sub
         Set shp = sel.ChildShapeRange(1)
     Else
-        If sel.ShapeRange.Count <> 1 Then MsgBox "Select only one chart.": Exit Sub
         Set shp = sel.ShapeRange(1)
     End If
     If Not shp.HasChart Then MsgBox "That is not a native chart.": Exit Sub
-    If shp.Chart.ChartData.IsLinked Then
-        MsgBox "Already linked to:" & vbCrLf & shp.LinkFormat.SourceFullName: Exit Sub
+    If shp.Chart.ChartData.IsLinked Then MsgBox "This chart is already linked.": Exit Sub
+    If pres.Path = "" Or LCase$(Left$(pres.Path, 4)) = "http" Then
+        MsgBox "Save the deck to a local or network folder first.": Exit Sub
     End If
-    src = pres.FullName
-    If pres.Path = "" Or LCase$(Right$(src, 5)) <> ".pptx" Then
-        MsgBox "The deck must be a saved .pptx file.": Exit Sub
-    End If
-    If LCase$(Left$(src, 4)) = "http" Then MsgBox "Use a local or network copy.": Exit Sub
-    If pres.ReadOnly Then MsgBox "The deck is read-only.": Exit Sub
     slideNo = sel.SlideRange(1).SlideIndex
     shapeId = shp.Id
 
-    ' ---- choose folder and workbook name ----
     With Application.FileDialog(msoFileDialogFolderPicker)
         .Title = "Folder for this chart's workbook"
         If lastFolder <> "" Then .InitialFileName = lastFolder & "\"
@@ -53,82 +43,47 @@ Public Sub ConvertSelectedChart()
         lastFolder = .SelectedItems(1)
     End With
     baseName = InputBox("Workbook name (no extension):", "Slide " & slideNo, _
-                        CleanName("Slide" & Format$(slideNo, "00") & "_" & shp.Name))
+                        "Slide" & Format$(slideNo, "00") & "_chart" & shapeId)
     If baseName = "" Then Exit Sub
-    baseName = CleanName(baseName)
 
     Set fso = CreateObject("Scripting.FileSystemObject")
-    Set sh = CreateObject("Shell.Application")
-    For Each e In Array("xlsx", "xlsm", "xlsb")
-        If fso.FileExists(fso.BuildPath(lastFolder, baseName & "." & e)) Then
-            MsgBox "That workbook name already exists.": Exit Sub
-        End If
-    Next e
-    If MsgBox("Convert '" & shp.Name & "' on slide " & slideNo & "?" & vbCrLf & _
-              "The deck will be saved, closed and reopened.", vbOKCancel) <> vbOK Then Exit Sub
-
-    stem = fso.BuildPath(fso.GetParentFolderName(src), fso.GetBaseName(src))
-    original = stem & "_original.pptx"
-    previous = stem & "_previous.pptx"
-
-    pres.Save
-    pres.Close
-    On Error GoTo Fail
-
-    ' ---- unzip ----
-    work = Environ$("TEMP") & "\pptlink_" & Format$(Now, "yyyymmddhhnnss")
-    root = work & "\x"
-    zipIn = work & "\in.zip"
-    zipOut = work & "\out.zip"
-    fso.CreateFolder work
-    fso.CreateFolder root
-    fso.CopyFile src, zipIn
-    sh.Namespace(CVar(root)).CopyHere sh.Namespace(CVar(zipIn)).Items, 20
-    expected = ZipCount(sh, zipIn)
-    WaitUntil sh, "", fso, root, expected
-
-    ' ---- repoint the one chart ----
-    ConvertChart fso, root, FindChartPart(fso, root, slideNo, shapeId), _
-                 lastFolder, baseName, dest
-    If fso.FolderExists(root & "\ppt\embeddings") Then
-        With fso.GetFolder(root & "\ppt\embeddings")
-            If .Files.Count = 0 And .SubFolders.Count = 0 Then .Delete
-        End With
+    stem = fso.GetBaseName(pres.Name)
+    p = InStrRev(stem, "_linked")
+    If p > 0 Then
+        If IsNumeric(Mid$(stem, p + 7)) Then stem = Left$(stem, p - 1)
     End If
+    Do
+        n = n + 1
+        outPath = fso.BuildPath(pres.Path, stem & "_linked" & n & ".pptx")
+    Loop While fso.FileExists(outPath)
+    tmp = Environ$("TEMP") & "\pptlink_" & Format$(Now, "yyyymmddhhnnss")
 
-    ' ---- zip ----
-    MakeEmptyZip zipOut
-    expected = 0
-    For Each f In fso.GetFolder(root).Files
-        expected = expected + 1
-        sh.Namespace(CVar(zipOut)).CopyHere CVar(f.Path)
-        WaitUntil sh, zipOut, fso, "", expected
-    Next f
-    For Each f In fso.GetFolder(root).SubFolders
-        expected = expected + DiskCount(f)
-        sh.Namespace(CVar(zipOut)).CopyHere CVar(f.Path)
-        WaitUntil sh, zipOut, fso, "", expected
-    Next f
+    On Error GoTo Fail
+    stepName = "export"
+    pres.SaveCopyAs tmp & "_in.xml", ppSaveAsXMLPresentation
 
-    ' ---- back up, swap in, verify ----
-    If Not fso.FileExists(original) Then fso.CopyFile src, original
-    fso.CopyFile src, previous, True
-    swapped = True
-    fso.CopyFile zipOut, src, True
-    Set pres = Presentations.Open(src)
-    pres.Windows(1).View.GotoSlide slideNo
-    For Each s In pres.Slides(slideNo).Shapes
-        Set found = FindShape(s, shapeId)
-        If Not found Is Nothing Then Exit For
-    Next s
-    If found Is Nothing Then Err.Raise vbObjectError + 5, , "Chart not found after reopening"
+    stepName = "edit"
+    Set doc = ReadXml(tmp & "_in.xml")
+    RelinkChart fso, doc, slideNo, shapeId, lastFolder, baseName, dest
+    doc.Save tmp & "_out.xml"
+
+    stepName = "open"
+    Set newPres = Presentations.Open(tmp & "_out.xml")
+
+    stepName = "save"
+    newPres.SaveAs outPath, ppSaveAsOpenXMLPresentation
+
+    stepName = "check"
+    newPres.Windows(1).View.GotoSlide slideNo
+    Set found = FindShape(newPres.Slides(slideNo), shapeId)
+    If found Is Nothing Then Err.Raise vbObjectError + 1, , "Chart not found"
     If Not found.Chart.ChartData.IsLinked Then
-        Err.Raise vbObjectError + 6, , "PowerPoint does not show the chart as linked"
+        Err.Raise vbObjectError + 2, , "Chart is still not linked"
     End If
 
     On Error Resume Next
-    fso.DeleteFolder work, True
-    MsgBox "Linked to:" & vbCrLf & dest
+    fso.DeleteFile tmp & "_*.xml"
+    MsgBox "Done. Continue in:" & vbCrLf & outPath & vbCrLf & "Linked to:" & vbCrLf & dest
     Exit Sub
 
 Fail:
@@ -136,185 +91,120 @@ Fail:
     Resume CleanUp
 CleanUp:
     On Error Resume Next
-    If swapped Then
-        Set pres = Nothing
-        For Each pres In Presentations
-            If LCase$(pres.FullName) = LCase$(src) Then pres.Close: Exit For
-        Next pres
-        Err.Clear
-        fso.CopyFile previous, src, True
-        If Err.Number <> 0 Then problem = problem & vbCrLf & "Restore by hand from " & previous
-    End If
+    If Not newPres Is Nothing Then newPres.Close
+    fso.DeleteFile tmp & "_*.xml"
+    fso.DeleteFile outPath
     If dest <> "" Then fso.DeleteFile dest
-    fso.DeleteFolder work, True
-    Presentations.Open src
-    MsgBox "Not converted: " & problem
+    MsgBox "Failed at step '" & stepName & "': " & problem & vbCrLf & _
+           "Your deck was not changed."
 End Sub
 
-' Maps the clicked shape to its chart file inside the unzipped deck
-Private Function FindChartPart(fso As Object, root As String, _
-                               ByVal slideNo As Long, ByVal shapeId As Long) As String
-    Dim doc As Object, rels As Object, node As Object, ref As Object
-    Dim slideFile As String, chartFile As String
+Private Sub RelinkChart(fso As Object, doc As Object, ByVal slideNo As Long, _
+                        ByVal shapeId As Long, ByVal dataDir As String, _
+                        ByVal baseName As String, dest As String)
+    Const MAIN As String = "/ppt/presentation.xml"
+    Dim node As Object, ref As Object, ext As Object, rel As Object, embPart As Object
+    Dim slidePart As String, chartPart As String, oldTarget As String
+    Dim embName As String, suffix As String, target As String, uri As String
 
-    Set doc = ReadXml(root & "\ppt\presentation.xml")
-    Set node = doc.selectNodes( _
-        "//*[local-name()='sldIdLst']/*[local-name()='sldId']").Item(slideNo - 1)
-    Set rels = ReadXml(root & "\ppt\_rels\presentation.xml.rels")
-    slideFile = TargetFile(fso, rels, node.getAttribute("r:id"))
+    Set node = GetPart(doc, MAIN).selectNodes( _
+        ".//*[local-name()='sldIdLst']/*[local-name()='sldId']").Item(slideNo - 1)
+    slidePart = Resolve(MAIN, GetRel(doc, MAIN, node.getAttribute("r:id")).getAttribute("Target"))
 
-    Set doc = ReadXml(root & "\ppt\slides\" & slideFile)
-    Set node = doc.selectSingleNode( _
-        "//*[local-name()='graphicFrame']/*[local-name()='nvGraphicFramePr']" & _
+    Set node = GetPart(doc, slidePart).selectSingleNode( _
+        ".//*[local-name()='graphicFrame']/*[local-name()='nvGraphicFramePr']" & _
         "/*[local-name()='cNvPr'][@id='" & shapeId & "']")
-    If node Is Nothing Then Err.Raise vbObjectError + 7, , "Unsupported chart type"
+    If node Is Nothing Then Err.Raise vbObjectError + 3, , "Unsupported chart type"
     Set ref = node.parentNode.parentNode.selectSingleNode( _
         ".//*[local-name()='graphicData']/*[local-name()='chart']")
-    If ref Is Nothing Then Err.Raise vbObjectError + 7, , "Unsupported chart type"
+    If ref Is Nothing Then Err.Raise vbObjectError + 3, , "Unsupported chart type"
+    chartPart = Resolve(slidePart, _
+        GetRel(doc, slidePart, ref.getAttribute("r:id")).getAttribute("Target"))
 
-    Set rels = ReadXml(root & "\ppt\slides\_rels\" & slideFile & ".rels")
-    chartFile = TargetFile(fso, rels, ref.getAttribute("r:id"))
-    If Not LCase$(chartFile) Like "chart#*.xml" Then
-        Err.Raise vbObjectError + 7, , "Unsupported chart type"
-    End If
-    FindChartPart = chartFile
-End Function
-
-Private Function TargetFile(fso As Object, rels As Object, ByVal rid As String) As String
-    Dim rel As Object
-    Set rel = rels.selectSingleNode("//*[local-name()='Relationship'][@Id='" & rid & "']")
-    If rel Is Nothing Then Err.Raise vbObjectError + 8, , "Broken relationship " & rid
-    TargetFile = fso.GetFileName(Replace(rel.getAttribute("Target"), "/", "\"))
-End Function
-
-Private Sub ConvertChart(fso As Object, root As String, ByVal chartName As String, _
-                         ByVal dataDir As String, ByVal baseName As String, dest As String)
-    Dim chartXml As Object, rels As Object, ext As Object, rel As Object
-    Dim relsPath As String, emb As String, suffix As String, target As String, uri As String
-
-    relsPath = root & "\ppt\charts\_rels\" & chartName & ".rels"
-    Set chartXml = ReadXml(root & "\ppt\charts\" & chartName)
-    Set ext = chartXml.selectSingleNode("//*[local-name()='externalData']")
-    If ext Is Nothing Then Err.Raise vbObjectError + 9, , "Chart has no workbook"
-    Set rels = ReadXml(relsPath)
-    Set rel = rels.selectSingleNode("//*[local-name()='Relationship'][@Id='" & _
-                                    ext.getAttribute("r:id") & "']")
-    If rel Is Nothing Then Err.Raise vbObjectError + 9, , "Chart has no workbook"
-
-    emb = root & "\ppt\embeddings\" & Replace(fso.GetFileName( _
-          Replace(rel.getAttribute("Target"), "/", "\")), "%20", " ")
-    suffix = LCase$(fso.GetExtensionName(emb))
+    Set ext = GetPart(doc, chartPart).selectSingleNode(".//*[local-name()='externalData']")
+    If ext Is Nothing Then Err.Raise vbObjectError + 4, , "Chart has no workbook"
+    Set rel = GetRel(doc, chartPart, ext.getAttribute("r:id"))
+    oldTarget = rel.getAttribute("Target")
+    embName = Resolve(chartPart, oldTarget)
+    suffix = LCase$(Mid$(embName, InStrRev(embName, ".") + 1))
     If suffix <> "xlsx" And suffix <> "xlsm" And suffix <> "xlsb" Then
-        Err.Raise vbObjectError + 10, , "Unsupported workbook format " & suffix
+        Err.Raise vbObjectError + 5, , "Unsupported workbook format " & suffix
     End If
-    If Not fso.FileExists(emb) Then Err.Raise vbObjectError + 9, , "Workbook missing"
+    Set embPart = GetPart(doc, embName)
 
     target = fso.BuildPath(dataDir, baseName & "." & suffix)
-    fso.CopyFile emb, target, False
+    If fso.FileExists(target) Then Err.Raise vbObjectError + 6, , "Workbook name already exists"
+    SaveBase64 embPart.selectSingleNode("*[local-name()='binaryData']").Text, target
     dest = target
 
     uri = "file:///" & Replace(Replace(Replace(target, "%", "%25"), " ", "%20"), "#", "%23")
     rel.setAttribute "Type", OLE_TYPE
     rel.setAttribute "Target", uri
     rel.setAttribute "TargetMode", "External"
-    rels.Save relsPath
-    fso.DeleteFile emb
+
+    ' drop the embedded copy unless something else still uses it
+    If doc.selectNodes("//*[local-name()='Relationship'][@Target='" & _
+                       oldTarget & "']").Length = 0 Then
+        embPart.parentNode.removeChild embPart
+    End If
 End Sub
 
-Private Function FindShape(ByVal shp As Shape, ByVal shapeId As Long) As Shape
-    Dim child As Shape
-    If shp.Id = shapeId Then
-        Set FindShape = shp
-    ElseIf shp.Type = msoGroup Then
-        For Each child In shp.GroupItems
-            If child.Id = shapeId Then Set FindShape = child: Exit Function
-        Next child
-    End If
+Private Function GetPart(doc As Object, ByVal partName As String) As Object
+    Set GetPart = doc.selectSingleNode("/*[local-name()='package']" & _
+        "/*[local-name()='part'][@*[local-name()='name']='" & partName & "']")
+    If GetPart Is Nothing Then Err.Raise vbObjectError + 7, , "Missing part " & partName
 End Function
 
-Private Function CleanName(ByVal text As String) As String
-    Dim bad As Variant
-    For Each bad In Array("\", "/", ":", "*", "?", """", "<", ">", "|")
-        text = Replace(text, bad, "_")
-    Next bad
-    CleanName = Trim$(text)
+Private Function GetRel(doc As Object, ByVal owner As String, ByVal rid As String) As Object
+    Dim cut As Long, relsName As String
+    cut = InStrRev(owner, "/")
+    relsName = Left$(owner, cut) & "_rels/" & Mid$(owner, cut + 1) & ".rels"
+    Set GetRel = GetPart(doc, relsName).selectSingleNode( _
+        ".//*[local-name()='Relationship'][@Id='" & rid & "']")
+    If GetRel Is Nothing Then Err.Raise vbObjectError + 8, , "Missing relationship " & rid
 End Function
+
+Private Function Resolve(ByVal owner As String, ByVal target As String) As String
+    Dim folder As String
+    If Left$(target, 1) = "/" Then Resolve = target: Exit Function
+    folder = Left$(owner, InStrRev(owner, "/") - 1)
+    Do While Left$(target, 3) = "../"
+        folder = Left$(folder, InStrRev(folder, "/") - 1)
+        target = Mid$(target, 4)
+    Loop
+    Resolve = folder & "/" & target
+End Function
+
+Private Sub SaveBase64(ByVal text As String, ByVal path As String)
+    Dim d As Object, el As Object, bytes() As Byte, f As Integer
+    Set d = CreateObject("MSXML2.DOMDocument.6.0")
+    Set el = d.createElement("b")
+    el.DataType = "bin.base64"
+    el.Text = text
+    bytes = el.nodeTypedValue
+    f = FreeFile
+    Open path For Binary Access Write As #f
+    Put #f, 1, bytes
+    Close #f
+End Sub
 
 Private Function ReadXml(ByVal path As String) As Object
     Dim d As Object
     Set d = CreateObject("MSXML2.DOMDocument.6.0")
     d.async = False
     d.preserveWhiteSpace = True
-    If Not d.Load(path) Then Err.Raise vbObjectError + 3, , "Cannot read " & path
+    If Not d.Load(path) Then Err.Raise vbObjectError + 9, , d.parseError.reason
     Set ReadXml = d
 End Function
 
-Private Sub MakeEmptyZip(ByVal path As String)
-    Dim n As Integer
-    n = FreeFile
-    Open path For Output As #n
-    Print #n, "PK" & Chr$(5) & Chr$(6) & String$(18, vbNullChar);
-    Close #n
-End Sub
-
-Private Function CountItems(ByVal folder As Object) As Long
-    Dim item As Object, n As Long
-    For Each item In folder.Items
-        If item.IsFolder Then
-            n = n + CountItems(item.GetFolder)
-        Else
-            n = n + 1
+Private Function FindShape(sld As Slide, ByVal shapeId As Long) As Shape
+    Dim s As Shape, child As Shape
+    For Each s In sld.Shapes
+        If s.Id = shapeId Then Set FindShape = s: Exit Function
+        If s.Type = msoGroup Then
+            For Each child In s.GroupItems
+                If child.Id = shapeId Then Set FindShape = child: Exit Function
+            Next child
         End If
-    Next item
-    CountItems = n
-End Function
-
-Private Function ZipCount(sh As Object, ByVal path As String) As Long
-    ZipCount = -1
-    On Error Resume Next
-    ZipCount = CountItems(sh.Namespace(CVar(path)))
-End Function
-
-Private Function DiskCount(ByVal folder As Object) As Long
-    Dim s As Object, n As Long
-    n = folder.Files.Count
-    For Each s In folder.SubFolders
-        n = n + DiskCount(s)
     Next s
-    DiskCount = n
 End Function
-
-' Waits for the Windows zip engine, which copies in the background
-Private Sub WaitUntil(sh As Object, ByVal zipPath As String, fso As Object, _
-                      ByVal diskPath As String, ByVal expected As Long)
-    Dim limit As Date, ready As Boolean
-    limit = DateAdd("s", 180, Now)
-    Do
-        Pause 1
-        If zipPath = "" Then
-            ready = (DiskCount(fso.GetFolder(diskPath)) = expected)
-        Else
-            ready = (ZipCount(sh, zipPath) = expected)
-            If ready Then ready = Unlocked(zipPath)
-        End If
-        If Now > limit Then Err.Raise vbObjectError + 4, , "Zip step timed out"
-    Loop Until ready
-    Pause 1
-End Sub
-
-Private Function Unlocked(ByVal path As String) As Boolean
-    Dim n As Integer
-    n = FreeFile
-    On Error Resume Next
-    Open path For Binary Access Read Write Lock Read Write As #n
-    Unlocked = (Err.Number = 0)
-    Close #n
-End Function
-
-Private Sub Pause(ByVal seconds As Long)
-    Dim untilTime As Date
-    untilTime = DateAdd("s", seconds, Now)
-    Do While Now < untilTime
-        DoEvents
-    Loop
-End Sub
