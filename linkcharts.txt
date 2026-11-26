@@ -1,8 +1,10 @@
 Option Explicit
 
+' Run on the deck that still has EMBEDDED charts.
 ' With the dashboard deck active, press Alt+F8:
 '   ListCharts            : counts embedded / linked charts (changes nothing)
-'   ConvertEmbeddedCharts : links every embedded chart into <deck>_linked1.pptx
+'   ConvertEmbeddedCharts : links them into <deck>_linked1.pptx. Workbooks are
+'                           named from chart titles and shared when data match.
 ' Already linked charts are skipped. Your open deck is never changed.
 
 Private Const OLE_TYPE As String = _
@@ -18,14 +20,15 @@ Public Sub ListCharts()
 End Sub
 
 Public Sub ConvertEmbeddedCharts()
-    Dim pres As Presentation, newPres As Presentation
-    Dim fso As Object, doc As Object
+    Dim pres As Presentation, newPres As Presentation, shp As Shape
+    Dim fso As Object, doc As Object, xl As Object, books As Object
     Dim items As New Collection, done As New Collection
     Dim report As New Collection, created As New Collection
     Dim c As Variant, nLinked As Long, nOle As Long, n As Long, p As Long, f As Integer
     Dim dataDir As String, stem As String, outPath As String, dest As String
-    Dim baseName As String, tmp As String, stepName As String, msg As String
-    Dim problem As String, logPath As String, ok As Long, bad As Long
+    Dim title As String, source As String, tmp As String, stepName As String, msg As String
+    Dim problem As String, logPath As String, ok As Long, bad As Long, i As Long
+    Dim shared As Boolean, note As String
 
     If Application.Windows.Count = 0 Then MsgBox "Open the deck first.": Exit Sub
     Set pres = ActiveWindow.Presentation
@@ -43,6 +46,7 @@ Public Sub ConvertEmbeddedCharts()
     End With
 
     Set fso = CreateObject("Scripting.FileSystemObject")
+    Set books = CreateObject("Scripting.Dictionary")
     stem = fso.GetBaseName(pres.Name)
     p = InStrRev(stem, "_linked")
     If p > 0 Then
@@ -59,20 +63,37 @@ Public Sub ConvertEmbeddedCharts()
     pres.SaveCopyAs tmp & "_in.xml", ppSaveAsXMLPresentation
     stepName = "edit"
     Set doc = ReadXml(tmp & "_in.xml")
+    stepName = "start Excel"
+    Set xl = CreateObject("Excel.Application")
+    xl.DisplayAlerts = False
 
+    stepName = "link"
     For Each c In items
-        baseName = FreeName(fso, dataDir, "Slide" & Format$(c(0), "00") & "_chart" & c(1))
+        i = i + 1
+        Set shp = FindShape(pres.Slides(c(0)), c(1))
+        title = ""
+        source = "no title found"
+        If Not shp Is Nothing Then title = TitleFor(pres.Slides(c(0)), shp, source)
+        If title = "" Then title = "chart" & c(1)
+        title = CleanName("S" & Format$(c(0), "00") & " - " & title)
         dest = ""
-        msg = TryRelink(fso, doc, c(0), c(1), dataDir, baseName, dest)
+        shared = False
+        msg = TryLink(fso, xl, doc, books, created, c(0), c(1), dataDir, title, _
+                      tmp & "_" & i, dest, shared)
         If msg = "" Then
-            done.Add Array(c(0), c(1), c(2), dest)
-            created.Add dest
+            If shared Then
+                note = "Converted (shares workbook)"
+            Else
+                note = "Converted (new workbook, name from " & source & ")"
+            End If
+            done.Add Array(c(0), c(1), c(2), dest, note)
         Else
             report.Add CsvRow(c(0), c(2), "SKIPPED: " & msg, "")
             bad = bad + 1
         End If
         DoEvents
     Next c
+    CloseExcel xl, books
 
     If done.Count > 0 Then
         doc.Save tmp & "_out.xml"
@@ -83,7 +104,7 @@ Public Sub ConvertEmbeddedCharts()
         stepName = "check"
         For Each c In done
             If IsShapeLinked(newPres, c(0), c(1)) Then
-                report.Add CsvRow(c(0), c(2), "Converted", c(3))
+                report.Add CsvRow(c(0), c(2), c(4), c(3))
                 ok = ok + 1
             Else
                 report.Add CsvRow(c(0), c(2), "CHECK: not showing as linked", c(3))
@@ -93,7 +114,7 @@ Public Sub ConvertEmbeddedCharts()
     End If
 
     On Error Resume Next
-    fso.DeleteFile tmp & "_*.xml"
+    fso.DeleteFile tmp & "_*.*"
     logPath = fso.BuildPath(dataDir, "chart_map_" & Format$(Now, "yyyymmddhhnnss") & ".csv")
     f = FreeFile
     Open logPath For Output As #f
@@ -102,8 +123,8 @@ Public Sub ConvertEmbeddedCharts()
         Print #f, c
     Next c
     Close #f
-    msg = "Converted: " & ok & vbCrLf & "Skipped or to check: " & bad & vbCrLf & _
-          "Details: " & logPath
+    msg = "Charts converted: " & ok & vbCrLf & "Workbooks created: " & created.Count & _
+          vbCrLf & "Skipped or to check: " & bad & vbCrLf & "Details: " & logPath
     If done.Count > 0 Then msg = msg & vbCrLf & "New deck: " & outPath
     MsgBox msg
     Exit Sub
@@ -113,8 +134,9 @@ Fail:
     Resume CleanUp
 CleanUp:
     On Error Resume Next
+    CloseExcel xl, books
     If Not newPres Is Nothing Then newPres.Close
-    fso.DeleteFile tmp & "_*.xml"
+    fso.DeleteFile tmp & "_*.*"
     fso.DeleteFile outPath
     For Each c In created
         fso.DeleteFile c
@@ -154,19 +176,118 @@ Private Sub Inspect(ByVal shp As Shape, ByVal slideNo As Long, items As Collecti
 End Sub
 
 ' Returns "" on success, otherwise why this one chart was skipped
-Private Function TryRelink(fso As Object, doc As Object, ByVal slideNo As Long, _
-        ByVal shapeId As Long, ByVal dataDir As String, ByVal baseName As String, _
-        dest As String) As String
+Private Function TryLink(fso As Object, xl As Object, doc As Object, books As Object, _
+        created As Collection, ByVal slideNo As Long, ByVal shapeId As Long, _
+        ByVal dataDir As String, ByVal title As String, ByVal tmpStem As String, _
+        dest As String, shared As Boolean) As String
     On Error GoTo Bad
-    RelinkChart fso, doc, slideNo, shapeId, dataDir, baseName, dest
+    LinkOne fso, xl, doc, books, created, slideNo, shapeId, dataDir, title, _
+            tmpStem, dest, shared
     Exit Function
 Bad:
-    TryRelink = "(" & Err.Number & ") " & Err.Description
-    Resume Tidy
-Tidy:
+    TryLink = "(" & Err.Number & ") " & Err.Description
+End Function
+
+' Values the chart reads, taken from workbook wb. "" if any range cannot be read.
+Private Function DataKey(ByVal wb As Object, refs As Object) As String
+    Dim node As Object, xc As Object, piece As Variant
+    Dim ref As String, sheetName As String, text As String, p As Long
+    On Error GoTo Bad
+    For Each node In refs
+        ref = node.Text
+        If Left$(ref, 1) = "(" Then ref = Mid$(ref, 2, Len(ref) - 2)
+        For Each piece In Split(ref, ",")
+            p = InStrRev(piece, "!")
+            sheetName = Left$(piece, p - 1)
+            If Left$(sheetName, 1) = "'" Then
+                sheetName = Replace(Mid$(sheetName, 2, Len(sheetName) - 2), "''", "'")
+            End If
+            text = text & piece & "="
+            For Each xc In wb.Worksheets(sheetName).Range(Mid$(piece, p + 1)).Cells
+                text = text & CStr(xc.Value2) & "|"
+            Next xc
+        Next piece
+    Next node
+    DataKey = text
+    Exit Function
+Bad:
+    DataKey = ""
+End Function
+
+Private Sub CloseExcel(xl As Object, books As Object)
+    Dim k As Variant
+    If xl Is Nothing Then Exit Sub
     On Error Resume Next
-    If dest <> "" Then fso.DeleteFile dest
-    dest = ""
+    For Each k In books.Keys
+        books(k).Close False
+    Next k
+    books.RemoveAll
+    xl.Quit
+    Set xl = Nothing
+End Sub
+
+' Chart title, else the closest short text box above the chart, else slide title
+Private Function TitleFor(sld As Slide, shp As Shape, source As String) As String
+    Dim s As Shape, child As Shape, result As String, best As Single
+    On Error Resume Next
+    If shp.Chart.HasTitle Then result = CleanName(shp.Chart.ChartTitle.Text)
+    On Error GoTo 0
+    If result <> "" Then
+        source = "chart title"
+    Else
+        best = 100000
+        For Each s In sld.Shapes
+            If s.Type = msoGroup Then
+                For Each child In s.GroupItems
+                    Consider child, shp, best, result
+                Next child
+            Else
+                Consider s, shp, best, result
+            End If
+        Next s
+        If result <> "" Then
+            source = "text box"
+        ElseIf sld.Shapes.HasTitle Then
+            result = CleanName(sld.Shapes.Title.TextFrame.TextRange.Text)
+            If result <> "" Then source = "slide title"
+        End If
+    End If
+    TitleFor = result
+End Function
+
+Private Sub Consider(ByVal s As Shape, shp As Shape, best As Single, result As String)
+    Dim raw As String, gap As Single, score As Single
+    If s.Id = shp.Id Then Exit Sub
+    If Not s.HasTextFrame Then Exit Sub
+    If Not s.TextFrame.HasText Then Exit Sub
+    raw = Trim$(s.TextFrame.TextRange.Text)
+    If Len(raw) < 3 Or Len(raw) > 80 Or IsNumeric(raw) Then Exit Sub
+    If s.Left + s.Width < shp.Left Or s.Left > shp.Left + shp.Width Then Exit Sub
+    If s.Top > shp.Top + shp.Height * 0.2 Then Exit Sub
+    gap = shp.Top - (s.Top + s.Height)
+    If gap > 80 Then Exit Sub
+    score = Abs(gap) + Abs((s.Left + s.Width / 2) - (shp.Left + shp.Width / 2)) / 4
+    If score < best Then
+        best = score
+        result = CleanName(raw)
+    End If
+End Sub
+
+' Safe, short file name (long network paths leave little room)
+Private Function CleanName(ByVal text As String) As String
+    Dim ch As Variant
+    For Each ch In Array("\", "/", ":", "*", "?", """", "<", ">", "|", "[", "]", _
+                         vbCr, vbLf, vbTab, Chr$(11))
+        text = Replace(text, ch, " ")
+    Next ch
+    Do While InStr(text, "  ") > 0
+        text = Replace(text, "  ", " ")
+    Loop
+    text = Trim$(Left$(Trim$(text), 60))
+    Do While Right$(text, 1) = "."
+        text = Trim$(Left$(text, Len(text) - 1))
+    Loop
+    CleanName = text
 End Function
 
 Private Function FreeName(fso As Object, ByVal folder As String, ByVal stem As String) As String
@@ -199,13 +320,15 @@ Private Function Quoted(ByVal text As String) As String
     Quoted = """" & Replace(text, """", """""") & """"
 End Function
 
-Private Sub RelinkChart(fso As Object, doc As Object, ByVal slideNo As Long, _
-                        ByVal shapeId As Long, ByVal dataDir As String, _
-                        ByVal baseName As String, dest As String)
+Private Sub LinkOne(fso As Object, xl As Object, doc As Object, books As Object, _
+        created As Collection, ByVal slideNo As Long, ByVal shapeId As Long, _
+        ByVal dataDir As String, ByVal title As String, ByVal tmpStem As String, _
+        dest As String, shared As Boolean)
     Const MAIN As String = "/ppt/presentation.xml"
     Dim node As Object, ref As Object, ext As Object, rel As Object, embPart As Object
     Dim slidePart As String, chartPart As String, oldTarget As String
     Dim embName As String, suffix As String, target As String, uri As String
+    Dim wb As Object, refs As Object, k As Variant, tmpBook As String, mine As String
 
     Set node = GetPart(doc, MAIN).selectNodes( _
         ".//*[local-name()='sldIdLst']/*[local-name()='sldId']").Item(slideNo - 1)
@@ -235,9 +358,32 @@ Private Sub RelinkChart(fso As Object, doc As Object, ByVal slideNo As Long, _
     End If
     Set embPart = GetPart(doc, embName)
 
-    target = fso.BuildPath(dataDir, baseName & "." & suffix)
-    If fso.FileExists(target) Then Err.Raise vbObjectError + 6, , "Workbook name already exists"
-    SaveBase64 embPart.selectSingleNode("*[local-name()='binaryData']").Text, target
+    tmpBook = tmpStem & "." & suffix
+    SaveBase64 embPart.selectSingleNode("*[local-name()='binaryData']").Text, tmpBook
+    Set refs = GetPart(doc, chartPart).selectNodes(".//*[local-name()='f']")
+    Set wb = xl.Workbooks.Open(tmpBook, 0, True)
+    mine = DataKey(wb, refs)
+    wb.Close False
+
+    ' reuse a workbook only if every range this chart reads holds the same values
+    If mine <> "" Then
+        For Each k In books.Keys
+            If LCase$(fso.GetExtensionName(k)) = suffix Then
+                If DataKey(books(k), refs) = mine Then
+                    target = k
+                    shared = True
+                    Exit For
+                End If
+            End If
+        Next k
+    End If
+    If Not shared Then
+        target = fso.BuildPath(dataDir, FreeName(fso, dataDir, title) & "." & suffix)
+        fso.CopyFile tmpBook, target, False
+        created.Add target
+        books.Add target, xl.Workbooks.Open(target, 0, True)
+    End If
+    fso.DeleteFile tmpBook
     dest = target
 
     uri = "file:///" & Replace(Replace(Replace(target, "%", "%25"), " ", "%20"), "#", "%23")
